@@ -10,6 +10,8 @@ try:
 except ImportError:  # pragma: no cover - exercised when extension absent
     mm_rustext = None
 
+from .types import Book, Fill, Side
+
 
 def _require_rustext():
     if mm_rustext is None:
@@ -57,6 +59,43 @@ class _IndexEntry:
         self.owner, self.side, self.price, self.size = owner, side, price, size
 
 
+class _IndexView:
+    """Lazy dict-like view over the Rust index: O(1) per lookup, no full rebuild."""
+
+    def __init__(self, book):
+        self._book = book
+
+    def _entry(self, oid):
+        got = self._book._b.index_get(oid)
+        if got is None:
+            return None
+        wid, side, price, size = got
+        owners = self._book._owners
+        return _IndexEntry(owners[wid] if 0 <= wid < len(owners) else "", Side(side), price, size)
+
+    def get(self, oid, default=None):
+        entry = self._entry(oid)
+        return default if entry is None else entry
+
+    def __getitem__(self, oid):
+        entry = self._entry(oid)
+        if entry is None:
+            raise KeyError(oid)
+        return entry
+
+    def __contains__(self, oid):
+        return self._book._b.index_get(oid) is not None
+
+    def __iter__(self):
+        return iter([oid for (oid, *_rest) in self._book._b.index_snapshot()])
+
+    def keys(self):
+        return list(iter(self))
+
+    def __len__(self):
+        return len(self._book._b.index_snapshot())
+
+
 class RustOrderBook:
     """Duck-type-compatible with mm.orderbook.OrderBook (submit/cancel/snapshot/best_*/index).
 
@@ -68,6 +107,10 @@ class RustOrderBook:
         self._b = _require_rustext().OrderBook()
         self._owners = []  # owner_id -> owner string
         self._owner_ids = {}
+        self._version = 0  # bumped on every mutation (submit/cancel)
+        self._snap_cache = {}
+        self._snap_version = -1
+        self._index_view = _IndexView(self)
 
     def _oid(self, owner):
         oid = self._owner_ids.get(owner)
@@ -78,16 +121,17 @@ class RustOrderBook:
         return oid
 
     def _flat_to_fills(self, flat):
-        from .types import Fill, Side
-
+        owners = self._owners
         out = []
+        append = out.append
         for i in range(0, len(flat), 8):
-            t, p, s, tside, towner, mowner, toid, moid = flat[i:i + 8]
-            out.append(Fill(t, p, s, Side(tside), self._owners[towner], self._owners[mowner], toid, moid))
+            append(Fill(flat[i], flat[i + 1], flat[i + 2], Side(flat[i + 3]),
+                        owners[flat[i + 4]], owners[flat[i + 5]], flat[i + 6], flat[i + 7]))
         return out
 
     def submit(self, o, ts):
         flat, stp = self._b.submit2(o.id, self._oid(o.owner), int(o.side), o.price, o.size, o.tif == "GTC", ts)
+        self._version += 1
         return self._flat_to_fills(flat), stp
 
     def submit_batch(self, orders, tss=None):
@@ -96,6 +140,7 @@ class RustOrderBook:
         ops = [(o.id, self._oid(o.owner), int(o.side), o.price, o.size, o.tif == "GTC", ts)
                for o, ts in zip(orders, tss)]
         flat, fill_counts, flat_stp, stp_counts = self._b.submit_batch(ops)
+        self._version += 1
         out, fi, si = [], 0, 0
         for fc, sc in zip(fill_counts, stp_counts):
             out.append((self._flat_to_fills(flat[fi * 8:(fi + fc) * 8]), flat_stp[si:si + sc]))
@@ -104,32 +149,34 @@ class RustOrderBook:
         return out
 
     def cancel(self, oid) -> bool:
-        return self._b.cancel(oid)
+        done = self._b.cancel(oid)
+        if done:
+            self._version += 1
+        return done
 
     def snapshot(self, depth=5):
-        from .types import Book
-
-        bids, asks = self._b.snapshot(depth)
-        return Book(tuple(bids), tuple(asks))
+        if self._snap_version != self._version:
+            self._snap_cache = {}
+            self._snap_version = self._version
+        snap = self._snap_cache.get(depth)
+        if snap is None:
+            bids, asks = self._b.snapshot(depth)
+            snap = Book(tuple(bids), tuple(asks))
+            self._snap_cache[depth] = snap
+        return snap
 
     def best_bid(self):
-        return self._b.best_bid()
+        return self.snapshot(1).best_bid
 
     def best_ask(self):
-        return self._b.best_ask()
+        return self.snapshot(1).best_ask
 
     def check_invariants(self):
         assert self._b.totals_match(), "RustOrderBook cached totals disagree with queues"
 
     @property
     def index(self):
-        from .types import Side
-
-        def owner_name(wid):
-            return self._owners[wid] if 0 <= wid < len(self._owners) else ""
-
-        return {oid: _IndexEntry(owner_name(wid), Side(side), price, size)
-                for (oid, wid, side, price, size) in self._b.index_snapshot()}
+        return self._index_view
 
 
 def _rust():

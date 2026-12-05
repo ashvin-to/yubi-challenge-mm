@@ -491,6 +491,15 @@ impl OrderBook {
         true
     }
 
+    /// Single resting-order lookup: (owner_id, side, price, size) if present.
+    fn index_get(&self, oid: i64) -> Option<(i64, i64, i64, i64)> {
+        let &(side, price) = self.index.get(&oid)?;
+        let levels = if side == 1 { &self.buy_levels } else { &self.sell_levels };
+        let q = levels.get(&price)?;
+        let o = q.iter().find(|o| o.id == oid)?;
+        Some((o.owner_id, side, price, o.size))
+    }
+
     /// (order_id, owner_id, side, price, size) per resting order.
     fn index_snapshot(&self) -> Vec<(i64, i64, i64, i64, i64)> {
         let mut out = Vec::new();
