@@ -61,3 +61,5 @@ def test_book_never_crossed_fuzz():
             live.append(i)
         bb, ba = b.best_bid(), b.best_ask()
         assert bb is None or ba is None or bb < ba
+        if i % 100 == 0:
+            b.check_invariants()

@@ -1,0 +1,45 @@
+adversarial	A-S tuned	0	56c7650e87cb6fcfe65143f9f08a6061fc22d2132ffe3ae09de8e7bf90e5cb18
+adversarial	A-S tuned	1	34ce03e2efd297327974e455b7dfb959e14c6a03de624d6eeb95be564b803a4e
+adversarial	A-S tuned	2	13ed8c8ab9fbdeb1abdc44328d9beaa2395050109c3d1930520fd53c61693cac
+adversarial	A-S tuned	3	6c4b6f9d9c62a99b4f4ad3d2e99e11a340d6b134993b301905b751b0a8461786
+adversarial	A-S tuned	4	12c28157487b3c2db2969baad0e9d1140e9f73b2f4c53a7882af24b490759a1c
+adversarial	A-S tuned + toxicity (ours)	0	0592afa2200db3708b5eab4992e82648c5cd316906a3653bdedb839ba66a2f36
+adversarial	A-S tuned + toxicity (ours)	1	93fc90dadfe24cb4afd617771a10baf6eb410141f31dccca1b66ed4df1d837d7
+adversarial	A-S tuned + toxicity (ours)	2	ff57d7c60fb412119d80d67367efe16b54f85a9f1d5d7a3d0f74d8405f6c4f9f
+adversarial	A-S tuned + toxicity (ours)	3	97dc78e30a87b18e09072bc60fc3a9edf75092acc682537abb377cb96877ffaa
+adversarial	A-S tuned + toxicity (ours)	4	40a274634db6d58c6355fc7bffb93a055ae12e30edffd34d407becfa887e77bd
+adversarial	fixed(k=6, best tuned)	0	3110479f81223e9b6bc6e3c9bf41e4cf75bcda25762396f8eab6435a10d89077
+adversarial	fixed(k=6, best tuned)	1	b1a267b0af4378ca10f3251bf9badefc624b0b10a57e4de3dfffc32ab94008df
+adversarial	fixed(k=6, best tuned)	2	7fd2e7370c48fede2eaced512639b58f4f49726f6bdf5aa89af0b9daccfae409
+adversarial	fixed(k=6, best tuned)	3	1afced1cb3a1bfb0c2267a74bf2bb6d181e36eebbf68a9dc923738301e9a4cf7
+adversarial	fixed(k=6, best tuned)	4	8e601d5579ceea2f8488a8511c5707cc57436f766ed79ff044afaacaa6860ba8
+benign	A-S tuned	0	1cef07e3f44a2338a71dea6ec3cd494d7afe47c374721041d1bb7e36e8897de2
+benign	A-S tuned	1	9c632d826e5eac10713588f91a21b090226bc901c98bb6dc7756584c38d2c3fa
+benign	A-S tuned	2	2a8b5baf7c3fb5c135fffefb2677888f8bded7bcafad11ff04f40d3eb3777099
+benign	A-S tuned	3	2b6ef53a538ceafe39cd9cf9ce0b5ec5c4948db1e4916d455c503ae8aa7de8a9
+benign	A-S tuned	4	bd782ce178bc2480bb7674eef83e185d48f0e040246ba7f1dfc9305d7d463bac
+benign	A-S tuned + toxicity (ours)	0	1cef07e3f44a2338a71dea6ec3cd494d7afe47c374721041d1bb7e36e8897de2
+benign	A-S tuned + toxicity (ours)	1	9c632d826e5eac10713588f91a21b090226bc901c98bb6dc7756584c38d2c3fa
+benign	A-S tuned + toxicity (ours)	2	2a8b5baf7c3fb5c135fffefb2677888f8bded7bcafad11ff04f40d3eb3777099
+benign	A-S tuned + toxicity (ours)	3	2b6ef53a538ceafe39cd9cf9ce0b5ec5c4948db1e4916d455c503ae8aa7de8a9
+benign	A-S tuned + toxicity (ours)	4	bd782ce178bc2480bb7674eef83e185d48f0e040246ba7f1dfc9305d7d463bac
+benign	fixed(k=6, best tuned)	0	7ebe7b51c00a5ba5a4dfa971463d066e83f4733aab425c5338b019443bc8c459
+benign	fixed(k=6, best tuned)	1	e29001aa62968f2e1ace5b4ae62f98982d123567bd27bc48c8ba9d5e0e4c1e1a
+benign	fixed(k=6, best tuned)	2	dbf3d28832ca2cecc8d1d51a9ff608f1e0d2b73fea86564e56b3ac40918b0ecc
+benign	fixed(k=6, best tuned)	3	7d15d6be864b0af9df4946c89445b32a8eed0ad41d8ec53ddf7456c90f107346
+benign	fixed(k=6, best tuned)	4	0fd8e4518527b25fe3746e014117ead7623fc82779ff460a1c2f2340ad6dde54
+informed	A-S tuned	0	6fdc34f37663077aa0f33bd804768b501c29bae43337bf15fd32b61de9b31875
+informed	A-S tuned	1	8439e24184e23046b08b80374c0fb523e939f2d0045d91398f5c41f70e30028c
+informed	A-S tuned	2	20a2f854ee3552ca6aea5b9b8fc444cd43a20ea5ee79d63dceec378f67ddf37a
+informed	A-S tuned	3	babb4fa2375452c646fac318f3e6c891832a01f06ad23fc778ddb208d59220e2
+informed	A-S tuned	4	529b0aac8d9ebbae2a2c1aace05b897aa5106d8873f0efe8c35b557130226580
+informed	A-S tuned + toxicity (ours)	0	91c8c131dc7eb7aff384537f3a8a5cd9760611c7f41a71d4eb2125919376933c
+informed	A-S tuned + toxicity (ours)	1	842fc161888f6b83c462f0dfdc79cefa61c301051c6e63b0f00b4e6300ebcaf7
+informed	A-S tuned + toxicity (ours)	2	0211c5af5b1fd1799006c021845f4be72f13260a4647e3a51131cf1fb39dfff7
+informed	A-S tuned + toxicity (ours)	3	06e83c2b18b656914c211622792d1bd6e1be57a6500f43a12dae9eefd17644e7
+informed	A-S tuned + toxicity (ours)	4	e3c6507513e01702a575ef0976cd87374536b5da3dd693122afc6c6afe90bc71
+informed	fixed(k=6, best tuned)	0	4be5ba054064b04917dc22af277f65936f0101278ba72a31d02a739cb00294f8
+informed	fixed(k=6, best tuned)	1	fb241956651dc94fe3a526f3accc52b3127a0bfac745c7015aeba844dcef4716
+informed	fixed(k=6, best tuned)	2	b0c91eda5e09353a7a1544f89b4963d4e1e8dbcbb573a2d5d07df13662fc3dba
+informed	fixed(k=6, best tuned)	3	d06ef79e47870a10370ca879afec81ed10d08b7c41e27f38dd430cc103026bf1
+informed	fixed(k=6, best tuned)	4	9821fc748a43c8910b18ea2a3f84f2f6836685402f17371faebd5d5523a9a1c8

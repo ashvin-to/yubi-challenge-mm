@@ -26,6 +26,7 @@ class ToxicityMonitor:
         self.markout = 0.0
         self.pending = deque()  # (due_ts, side, price)
         self.trades = deque()  # (ts, signed_size)
+        self._signed_vol = 0  # running sum of signed_size over the window (O(1) flow_sign)
         self.W = flow_window_us
         self._last_t = None
 
@@ -42,7 +43,9 @@ class ToxicityMonitor:
             if self._bv >= self.V:
                 self.buckets.append(abs(self._bb - self._bs) / self.V)
                 self._bv = self._bb = self._bs = 0
-        self.trades.append((t.ts, t.size * int(t.taker_side)))
+        signed = t.size * int(t.taker_side)
+        self.trades.append((t.ts, signed))
+        self._signed_vol += signed
 
     def on_fill(self, f):
         self.pending.append((f.ts + self.h, int(f.side), f.price))
@@ -55,13 +58,13 @@ class ToxicityMonitor:
             _, side, px = self.pending.popleft()
             self.markout = (1 - self.a) * self.markout + self.a * side * (mid - px)
         while self.trades and self.trades[0][0] < now - self.W:
-            self.trades.popleft()
+            self._signed_vol -= self.trades.popleft()[1]
 
     def vpin(self):
         return sum(self.buckets) / len(self.buckets) if len(self.buckets) >= 3 else 0.0
 
     def flow_sign(self):
-        s = sum(x for _, x in self.trades)
+        s = self._signed_vol
         return (s > 0) - (s < 0)
 
     def score(self):

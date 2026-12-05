@@ -10,6 +10,7 @@ class OrderBook:
     def __init__(self):
         self.levels = {Side.BUY: {}, Side.SELL: {}}  # price -> deque[Order]
         self.prices = {Side.BUY: [], Side.SELL: []}  # sorted ascending
+        self._totals = {Side.BUY: {}, Side.SELL: {}}  # price -> total resting size (O(1) snapshot)
         self.index = {}  # resting order id -> Order
 
     def best_bid(self):
@@ -29,6 +30,7 @@ class OrderBook:
     def _trim(self, side, price):
         if not self.levels[side][price]:
             del self.levels[side][price]
+            self._totals[side].pop(price, None)
             ps = self.prices[side]
             ps.pop(bisect_left(ps, price))
 
@@ -36,8 +38,10 @@ class OrderBook:
         lv = self.levels[o.side]
         if o.price not in lv:
             lv[o.price] = deque()
+            self._totals[o.side][o.price] = 0
             insort(self.prices[o.side], o.price)
         lv[o.price].append(o)
+        self._totals[o.side][o.price] += o.size
         self.index[o.id] = o
 
     def submit(self, o: Order, ts: int):
@@ -53,6 +57,7 @@ class OrderBook:
             q = self.levels[opp][bp]
             maker = q[0]
             if maker.owner == o.owner:
+                self._totals[opp][bp] -= maker.size
                 q.popleft()
                 del self.index[maker.id]
                 stp.append(maker.id)
@@ -62,6 +67,7 @@ class OrderBook:
             fills.append(Fill(ts, bp, n, o.side, o.owner, maker.owner, o.id, maker.id))
             o.size -= n
             maker.size -= n
+            self._totals[opp][bp] -= n
             if maker.size == 0:
                 q.popleft()
                 del self.index[maker.id]
@@ -75,16 +81,38 @@ class OrderBook:
         if o is None:
             return False
         self.levels[o.side][o.price].remove(o)
+        self._totals[o.side][o.price] -= o.size
         self._trim(o.side, o.price)
         return True
 
+    def check_invariants(self):
+        """Structural asserts for tests only: sorted/unique prices, no empty
+        levels, and index matching the queues exactly."""
+        seen = 0
+        for side in (Side.BUY, Side.SELL):
+            ps = self.prices[side]
+            assert ps == sorted(ps), f"{side} prices not sorted: {ps}"
+            assert len(ps) == len(set(ps)), f"{side} duplicate prices: {ps}"
+            assert set(self.levels[side]) == set(ps), f"{side} levels/prices key mismatch"
+            for p in ps:
+                q = self.levels[side][p]
+                assert len(q) > 0, f"{side}@{p} is an empty level"
+                for o in q:
+                    assert o.side == side and o.price == p, f"order {o.id} in wrong level"
+                    assert self.index.get(o.id) is o, f"index missing/wrong for order {o.id}"
+                    seen += 1
+                assert self._totals[side][p] == sum(o.size for o in q), \
+                    f"{side}@{p} cached total {self._totals[side][p]} != true sum"
+            assert set(self._totals[side]) == set(ps), f"{side} cached totals keys mismatch"
+        assert seen == len(self.index), f"index size {len(self.index)} != queued orders {seen}"
+
     def snapshot(self, depth=5) -> Book:
         bids = tuple(
-            (p, sum(x.size for x in self.levels[Side.BUY][p]))
+            (p, self._totals[Side.BUY][p])
             for p in reversed(self.prices[Side.BUY][-depth:])
         )
         asks = tuple(
-            (p, sum(x.size for x in self.levels[Side.SELL][p]))
+            (p, self._totals[Side.SELL][p])
             for p in self.prices[Side.SELL][:depth]
         )
         return Book(bids, asks)
