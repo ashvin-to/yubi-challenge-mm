@@ -5,7 +5,7 @@
     make test    # 28+ tests: matching, invariants, determinism, adversaries, edge cases
     make bench   # full held-out benchmark -> BENCH.md (~90 s)
 
-Before building: replace `REPLACE_WITH_PINNED_DIGEST` in `Dockerfile` and regenerate `requirements.lock`.
+Base image and `requirements.lock` are pinned.
 
 ## Execution flow
     Engine (seeded event queue, integer microseconds)
