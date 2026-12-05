@@ -2,7 +2,7 @@
 
 ## Run
     make run     # docker build + quick benchmark (~30 s): 6 agents x 3 scenarios x 8 seeds
-    make test    # 28+ tests: matching, invariants, determinism, adversaries, edge cases
+    make test    # 42+ tests: matching, invariants, determinism, adversaries, edge cases
     make bench   # full held-out benchmark -> BENCH.md (~90 s)
 
 Base image and `requirements.lock` are pinned.

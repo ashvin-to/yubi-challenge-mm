@@ -35,10 +35,10 @@ Simulator, latency 500 µs, zero fees, size 2, 200 s × 20 held-out seeds (tunin
 | A-S tuned | −5 | 4599 | 6351 |
 | A-S tuned + toxicity | 0 | 4529 | 5867 |
 
-Std of mean ≈ 300-400, so A-S > fixed(k=6) is significant (adversarial: ≈ +1700 to +2400); toxicity vs no toxicity is **not** significant on PnL. Its only visible effect is lower max drawdown for tight quotes (705 → 420 informed). Sharpe is lower than fixed (0.26-0.30 vs 0.31-0.36); A-S earns more per fill but has fewer fills. The simulator's noise flow is generous (100% win rate), so absolute PnL is not predictive of the tournament.
+Paired per-seed tests (BENCH_STATS.md; mean±SE, t, df=19): ours−fixed(k=6) adversarial +1717.2±375.2 (t=4.58, significant), informed +579.9±340.1 (t=1.71, not), benign −2.6±9.3 (not). A-S tuned−fixed(k=6): adversarial +2201.7±308.1 (t=7.15) and informed +650.4±302.9 (t=2.15), significant; benign not. Toxicity never significantly changes PnL (tight diffs +11.2±7.5/+85.3±454.6/+640.0±557.2; ours−tuned +4.4±3.0/−70.5±328.5/−484.4±491.6). It significantly lowers tight max DD in benign (−10.9±3.1, t=−3.46) and informed (−285.3±111.5, t=−2.56), not adversarial. Robustness (fresh seeds 200–209): ours beats fixed(k=6) in 7/8 cells, losing jump_sd×2 by 3 ticks (1966 vs 1969).
 
 ## 7. Trade-offs & Scaling
-Single instrument; Python loop is ~1.5 k sim-seconds per wall-second per agent. At 10× message rate, book `list.remove` / `insort` (O(n)) and per-tick snapshots dominate; fix with a tree or array-of-levels book and push-based updates instead of polling. Cancel-ack accounting makes the guard conservative (it can stall quoting while cancels are in flight). Market data has zero latency in the sim.
+Single instrument; measured throughput (adversarial, ours, median of 5): 613 sim-seconds/wall-second, 187k engine events/s. At 10× noise+informed (202 sim-s/wall-s), cProfile shows per-timer rescans dominate — flow_sign re-sums the 500 ms trade window every 10 ms and snapshot sums whole touch queues per book() call — not list.remove/insort. Remediation: running aggregates (signed trade volume, per-level totals) for O(1)/O(depth) work. Cancel-ack accounting makes the guard conservative while cancels are in flight; market data has zero latency. Live adapter tested offline against a mock only.
 
 ## 8. AI Assistance Audit Log
 Tools: Claude (design, code, tests); all code was executed and checked.
