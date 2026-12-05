@@ -75,6 +75,42 @@ class QuoteSniper:
                             BIG if side == Side.BUY else 1, self.size, "IOC"))
 
 
+class PennyJumper(_Poisson):
+    """Steps one tick ahead of registered market makers' best quotes.
+
+    When the front order at the best bid/ask belongs to a watched owner,
+    rests a small order one tick better (bid+1 / ask-1) so flow that would
+    have hit the maker hits the jumper instead — classic penny-jumping.
+    Jumper orders expire after ttl_us. Never crosses the book.
+    """
+
+    def __init__(self, eng, owners=(), rate_hz=50, size=1, ttl_us=200_000):
+        super().__init__(eng, "penny", rate_hz)
+        self.owners = set(owners)
+        self.size = size
+        self.ttl = ttl_us
+
+    def _front_owner(self, side, price):
+        q = self.e.book.levels[side].get(price)
+        return q[0].owner if q else None
+
+    def act(self):
+        e = self.e
+        for side in (Side.BUY, Side.SELL):
+            best = e.book.best_bid() if side == Side.BUY else e.book.best_ask()
+            if best is None or self._front_owner(side, best) not in self.owners:
+                continue
+            px = best + 1 if side == Side.BUY else best - 1
+            bb, ba = e.book.best_bid(), e.book.best_ask()
+            if side == Side.BUY and ba is not None and px >= ba:
+                continue
+            if side == Side.SELL and bb is not None and px <= bb:
+                continue
+            oid = e.next_id()
+            e.submit(Order(oid, "penny", side, px, self.size))
+            e.schedule(e.now + self.ttl, e.cancel, oid, "penny")
+
+
 class MomentumIgnitor(_Poisson):
     """
     Momentum cascade: a burst of one-sided aggressive orders during which the latent value
