@@ -13,6 +13,7 @@ class Limits:
     max_msgs_per_s: int = 200
     max_price_dev: int = 50  # fat-finger band around mid, in ticks
     max_drawdown: int = 5_000  # in tick*units
+    max_book_age_us: int | None = None  # stale-book rejection; None = disabled (sim exchanges have no book_age_us)
 
 
 class _Gate(ExchangeAdapter):
@@ -66,6 +67,14 @@ class RiskGuard(Agent):
             return self._rej("size")
         if price <= 0:
             return self._rej("price")
+        # Stale-book check: only live exchanges expose book_age_us(); sim
+        # exchanges don't, so this is a no-op there (behavior unchanged).
+        age_fn = getattr(self.ex, "book_age_us", None)
+        max_age = getattr(lim, "max_book_age_us", None)
+        if age_fn is not None and max_age is not None:
+            age = age_fn() if callable(age_fn) else age_fn
+            if age > max_age:
+                return self._rej("stale_book")
         mid = self.ex.book(1).mid
         if mid is not None and abs(price - mid) > lim.max_price_dev:
             return self._rej("fat_finger")
