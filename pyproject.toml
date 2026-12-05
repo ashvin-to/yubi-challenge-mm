@@ -1,0 +1,12 @@
+[project]
+name = "yubi-challenge-mm"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = []  # core is stdlib-only
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.4"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
