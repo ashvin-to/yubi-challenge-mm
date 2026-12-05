@@ -41,6 +41,18 @@ def test_rust_orderbook_matches_python():
                 ru.check_invariants()
 
 
+def test_rust_orderbook_batch_matches_sequential():
+    rng = random.Random(99)
+    fields = [(i, rng.choice(OWNERS), rng.choice((B, S)), rng.randint(98, 102),
+               rng.randint(1, 6), "IOC" if rng.random() < 0.3 else "GTC")
+              for i in range(1, 3001)]
+    seq, bat = RustOrderBook(), RustOrderBook()
+    seq_out = [seq.submit(Order(*f), i) for i, f in enumerate(fields, 1)]
+    bat_out = bat.submit_batch([Order(*f) for f in fields], list(range(1, len(fields) + 1)))
+    assert bat_out == seq_out
+    assert seq.snapshot(5) == bat.snapshot(5)
+
+
 def test_rust_orderbook_inside_engine():
     e = build_scenario(0, ToxicAS(size=2, **TUNED), "adversarial")
     e.book = RustOrderBook()

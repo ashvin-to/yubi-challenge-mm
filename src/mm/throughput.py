@@ -12,10 +12,12 @@ import time
 from .agents.avellaneda_stoikov import ASAgent
 from .agents.fixed_spread import FixedSpread
 from .agents.toxic_as import TUNED, ToxicAS
+from .rust_adapters import make_rust_toxic_as
 from .scenarios import build_scenario
 
 AGENTS = {
     "ours": lambda: ToxicAS(size=2, **TUNED),
+    "ours_rust": lambda: make_rust_toxic_as(size=2, **TUNED),
     "tuned": lambda: ASAgent(size=2, **TUNED),
     "fixed6": lambda: FixedSpread(k=6, size=2),
 }

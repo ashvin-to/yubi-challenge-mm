@@ -1,9 +1,10 @@
 //! Rust hot-path cores for the market-making simulator (PyO3 extension).
 //!
-//! Two drop-in accelerators with semantics mirroring the Python originals:
-//! `ToxicityMonitor` (agents/toxicity.py) and `OrderBook` (orderbook.py).
-//! Python adapters live in src/mm/rust_adapters.py; differential tests in
-//! tests/test_rust_*.py verify parity against the Python implementations.
+//! Drop-in accelerators with semantics mirroring the Python originals:
+//! `ToxicityMonitor` (agents/toxicity.py), `OrderBook` (orderbook.py), and
+//! `as_rh` (ASAgent._rh in agents/avellaneda_stoikov.py). Python adapters
+//! live in src/mm/rust_adapters.py; differential tests in tests/test_rust_*.py
+//! verify parity against the Python implementations.
 
 use pyo3::prelude::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -171,23 +172,50 @@ impl ToxicityMonitor {
     }
 }
 
+// ---------------------------------------------------------------- AS math
+
+/// Mirrors ASAgent._rh exactly (same op order); returns (reservation, half_spread).
+#[pyfunction]
+fn as_rh(
+    mid: f64,
+    q: i64,
+    var: f64,
+    gamma: f64,
+    k: f64,
+    tau: f64,
+    min_half: f64,
+    max_skew: Option<f64>,
+) -> (f64, f64) {
+    let v = var.max(0.01);
+    let mut skew = q as f64 * gamma * v * tau;
+    if let Some(ms) = max_skew {
+        skew = (-ms).max(ms.min(skew));
+    }
+    let r = mid - skew;
+    let delta = gamma * v * tau + (2.0 / gamma) * (1.0 + gamma / k).ln();
+    (r, (delta / 2.0).max(min_half))
+}
+
 // ---------------------------------------------------------------- order book
 
 struct OrderRec {
     id: i64,
-    owner: String,
+    owner_id: i64,
     size: i64,
 }
 
-type FillTuple = (i64, i64, i64, i64, String, String, i64, i64);
+/// (ts, price, size, taker_side, taker_owner_id, maker_owner_id, taker_oid, maker_oid)
+type FillIds = (i64, i64, i64, i64, i64, i64, i64, i64);
 
 #[pyclass]
 struct OrderBook {
-    buy_levels: BTreeMap<i64, VecDeque<OrderRec>>,  // price -> queue
+    buy_levels: BTreeMap<i64, VecDeque<OrderRec>>,
     sell_levels: BTreeMap<i64, VecDeque<OrderRec>>,
     buy_totals: BTreeMap<i64, i64>,
     sell_totals: BTreeMap<i64, i64>,
     index: HashMap<i64, (i64, i64)>, // order id -> (side, price)
+    owner_ids: Vec<String>,          // interned owner strings, indexed by id
+    owner_map: HashMap<String, i64>,
 }
 
 impl OrderBook {
@@ -206,40 +234,38 @@ impl OrderBook {
             }
         }
     }
-}
 
-#[pymethods]
-impl OrderBook {
-    #[new]
-    fn new() -> Self {
-        OrderBook {
-            buy_levels: BTreeMap::new(),
-            sell_levels: BTreeMap::new(),
-            buy_totals: BTreeMap::new(),
-            sell_totals: BTreeMap::new(),
-            index: HashMap::new(),
+    fn intern(&mut self, owner: String) -> i64 {
+        if let Some(&id) = self.owner_map.get(&owner) {
+            return id;
+        }
+        let id = self.owner_ids.len() as i64;
+        self.owner_map.insert(owner.clone(), id);
+        self.owner_ids.push(owner);
+        id
+    }
+
+    fn note_owner_id(&mut self, owner_id: i64) {
+        while (self.owner_ids.len() as i64) <= owner_id {
+            self.owner_ids.push(String::new());
         }
     }
 
-    fn submit(
+    fn submit_core(
         &mut self,
         order_id: i64,
-        owner: String,
+        owner_id: i64,
         side: i64,
         price: i64,
         size_in: i64,
         tif_gtc: bool,
         ts: i64,
-    ) -> PyResult<(Vec<FillTuple>, Vec<i64>)> {
-        if size_in <= 0 || price <= 0 {
-            return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
-        }
+    ) -> (Vec<FillIds>, Vec<i64>) {
         let mut size = size_in;
         let mut fills = Vec::new();
         let mut stp = Vec::new();
         let opp = -side;
         while size > 0 {
-            // best opposite price
             let bp_opt = if opp == 1 {
                 self.buy_levels.keys().next_back().copied()
             } else {
@@ -254,18 +280,16 @@ impl OrderBook {
                     bp
                 }
             };
-            // inspect maker at front of best opposite queue
             let (maker_id, maker_owner, maker_size) = {
                 let levels = self.levels(opp);
                 let q = levels.get_mut(&bp).expect("best level exists");
                 let m = q.front().expect("level non-empty");
-                (m.id, m.owner.clone(), m.size)
+                (m.id, m.owner_id, m.size)
             };
-            if maker_owner == owner {
+            if maker_owner == owner_id {
                 *self.totals(opp).get_mut(&bp).unwrap() -= maker_size;
                 self.levels(opp).get_mut(&bp).unwrap().pop_front();
                 self.index.remove(&maker_id);
-                // trim possibly-emptied level (re-borrow split by side)
                 if opp == 1 {
                     Self::trim_side(&mut self.buy_levels, &mut self.buy_totals, bp);
                 } else {
@@ -275,7 +299,7 @@ impl OrderBook {
                 continue;
             }
             let n = size.min(maker_size);
-            fills.push((ts, bp, n, side, owner.clone(), maker_owner, order_id, maker_id));
+            fills.push((ts, bp, n, side, owner_id, maker_owner, order_id, maker_id));
             size -= n;
             *self.totals(opp).get_mut(&bp).unwrap() -= n;
             {
@@ -298,13 +322,112 @@ impl OrderBook {
         if size > 0 && tif_gtc {
             self.levels(side).entry(price).or_default().push_back(OrderRec {
                 id: order_id,
-                owner: owner.clone(),
+                owner_id,
                 size,
             });
             *self.totals(side).entry(price).or_insert(0) += size;
             self.index.insert(order_id, (side, price));
         }
+        (fills, stp)
+    }
+}
+
+#[pymethods]
+impl OrderBook {
+    #[new]
+    fn new() -> Self {
+        OrderBook {
+            buy_levels: BTreeMap::new(),
+            sell_levels: BTreeMap::new(),
+            buy_totals: BTreeMap::new(),
+            sell_totals: BTreeMap::new(),
+            index: HashMap::new(),
+            owner_ids: Vec::new(),
+            owner_map: HashMap::new(),
+        }
+    }
+
+    /// String-owner API (kept for direct use); fills carry owner strings.
+    fn submit(
+        &mut self,
+        order_id: i64,
+        owner: String,
+        side: i64,
+        price: i64,
+        size: i64,
+        tif_gtc: bool,
+        ts: i64,
+    ) -> PyResult<(Vec<(i64, i64, i64, i64, String, String, i64, i64)>, Vec<i64>)> {
+        if size <= 0 || price <= 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
+        }
+        let owner_id = self.intern(owner);
+        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
+        let fills = fills
+            .into_iter()
+            .map(|(t, p, s, tside, towner, mowner, toid, moid)| {
+                (
+                    t,
+                    p,
+                    s,
+                    tside,
+                    self.owner_ids[towner as usize].clone(),
+                    self.owner_ids[mowner as usize].clone(),
+                    toid,
+                    moid,
+                )
+            })
+            .collect();
         Ok((fills, stp))
+    }
+
+    /// Owner-id API: fills as one flat Vec<i64> (8 per fill), no string copies.
+    fn submit2(
+        &mut self,
+        order_id: i64,
+        owner_id: i64,
+        side: i64,
+        price: i64,
+        size: i64,
+        tif_gtc: bool,
+        ts: i64,
+    ) -> PyResult<(Vec<i64>, Vec<i64>)> {
+        if size <= 0 || price <= 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
+        }
+        self.note_owner_id(owner_id);
+        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
+        let mut flat = Vec::with_capacity(fills.len() * 8);
+        for f in fills {
+            flat.extend_from_slice(&[f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7]);
+        }
+        Ok((flat, stp))
+    }
+
+    /// Batched submit2: ops are (order_id, owner_id, side, price, size, tif_gtc, ts).
+    /// Returns (flat_fills, fill_counts, flat_stp, stp_counts) with per-op counts.
+    fn submit_batch(
+        &mut self,
+        ops: Vec<(i64, i64, i64, i64, i64, bool, i64)>,
+    ) -> PyResult<(Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>)> {
+        let mut flat_fills = Vec::new();
+        let mut fill_counts = Vec::with_capacity(ops.len());
+        let mut flat_stp = Vec::new();
+        let mut stp_counts = Vec::with_capacity(ops.len());
+        for (order_id, owner_id, side, price, size, tif_gtc, ts) in ops {
+            if size <= 0 || price <= 0 {
+                return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
+            }
+            self.note_owner_id(owner_id);
+            let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
+            fill_counts.push(fills.len() as i64);
+            for f in fills {
+                flat_fills.extend_from_slice(&[f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7]);
+            }
+            stp_counts.push(stp.len() as i64);
+            flat_stp.extend(stp);
+        }
+        Ok((flat_fills, fill_counts, flat_stp, stp_counts))
     }
 
     fn cancel(&mut self, oid: i64) -> bool {
@@ -368,13 +491,14 @@ impl OrderBook {
         true
     }
 
-    fn index_snapshot(&self) -> Vec<(i64, String, i64, i64, i64)> {
+    /// (order_id, owner_id, side, price, size) per resting order.
+    fn index_snapshot(&self) -> Vec<(i64, i64, i64, i64, i64)> {
         let mut out = Vec::new();
         for (&id, &(side, price)) in self.index.iter() {
             let levels = if side == 1 { &self.buy_levels } else { &self.sell_levels };
             if let Some(q) = levels.get(&price) {
                 if let Some(o) = q.iter().find(|o| o.id == id) {
-                    out.push((o.id, o.owner.clone(), side, price, o.size));
+                    out.push((o.id, o.owner_id, side, price, o.size));
                 }
             }
         }
@@ -386,5 +510,6 @@ impl OrderBook {
 fn mm_rustext(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ToxicityMonitor>()?;
     m.add_class::<OrderBook>()?;
+    m.add_function(wrap_pyfunction!(as_rh, m)?)?;
     Ok(())
 }

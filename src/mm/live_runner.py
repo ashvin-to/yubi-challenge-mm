@@ -146,7 +146,12 @@ async def amain(args) -> int:
     transport = WebSocketTransport(args.url)
     exchange = LiveExchange(transport, spec=spec)
     if args.agent == "toxic_as":
-        strategy = ToxicAS(size=2, **TUNED)
+        if getattr(args, "rust", False):
+            from .rust_adapters import make_rust_toxic_as
+
+            strategy = make_rust_toxic_as(size=2, **TUNED)
+        else:
+            strategy = ToxicAS(size=2, **TUNED)
     else:  # argparse choices guard this
         raise ValueError(f"unknown agent {args.agent!r}")
     guard = RiskGuard(strategy, Limits(max_book_age_us=args.max_book_age_us))
@@ -176,6 +181,8 @@ def main(argv=None) -> int:
     parser.add_argument("--timer-us", type=int, default=10_000)
     parser.add_argument("--max-book-age-us", type=int, default=None,
                         help="reject new quotes if the book is older than this (microseconds)")
+    parser.add_argument("--rust", action="store_true",
+                        help="use the Rust toxicity monitor + A-S math (requires mm_rustext)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     return asyncio.run(amain(args))

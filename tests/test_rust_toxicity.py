@@ -8,7 +8,7 @@ pytest.importorskip("mm_rustext")
 
 from mm.agents.toxic_as import TUNED, ToxicAS  # noqa: E402
 from mm.agents.toxicity import ToxicityMonitor  # noqa: E402
-from mm.rust_adapters import RustToxicityMonitor  # noqa: E402
+from mm.rust_adapters import RustToxicityMonitor, make_rust_toxic_as  # noqa: E402
 from mm.scenarios import build_scenario  # noqa: E402
 from mm.types import AgentFill, Side, Trade  # noqa: E402
 
@@ -42,6 +42,17 @@ def test_rust_toxicity_matches_python_on_random_stream():
         assert ru.score() == py.score()
 
 
+def test_rust_as_rh_matches_python():
+    py = ToxicAS(size=2, **TUNED)
+    ru = make_rust_toxic_as(size=2, **TUNED)
+    for q in range(-12, 13):
+        for var in (0.0, 0.01, 4.0, 33.3, 400.0):
+            py.q = ru.q = q
+            py.var = ru.var = var
+            for m in (9999.0, 10000.5):
+                assert ru._rh(m) == py._rh(m)
+
+
 def test_toxic_as_with_rust_monitor_matches_python_episode():
     def episode(mon):
         e = build_scenario(0, ToxicAS(mon=mon, size=2, **TUNED), "adversarial")
@@ -49,3 +60,12 @@ def test_toxic_as_with_rust_monitor_matches_python_episode():
         return e.cash["mm"], e.pos["mm"], len(e.fills), e.digest()
 
     assert episode(RustToxicityMonitor()) == episode(ToxicityMonitor())
+
+
+def test_full_rust_toxic_as_matches_python_episode():
+    def run(agent):
+        e = build_scenario(1, agent, "adversarial")
+        e.run(60 * 10**6)
+        return e.cash["mm"], e.pos["mm"], len(e.fills), e.digest()
+
+    assert run(make_rust_toxic_as(size=2, **TUNED)) == run(ToxicAS(size=2, **TUNED))
