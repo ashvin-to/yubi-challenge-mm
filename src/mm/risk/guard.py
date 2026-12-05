@@ -95,6 +95,9 @@ class RiskGuard(Agent):
             return self._rej("rate")
         self._msgs.append(now)
         oid = self.ex.place_quote(side, price, size)
+        if oid is None:  # exchange refused after our checks: undo rate stamp, record nothing
+            self._msgs.pop()
+            return self._rej("exchange_none")
         self.open[oid] = [side, size]
         return oid
 
