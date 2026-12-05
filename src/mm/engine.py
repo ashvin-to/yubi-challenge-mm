@@ -21,6 +21,7 @@ class Engine:
         self.fv, self.fv_sigma = fv0, fv_sigma  # sigma: ticks/sqrt(s)
         self.jump_rate, self.jump_sd, self.fv_dt_us = jump_rate, jump_sd, fv_dt_us
         self._rng = self.rng("fv")
+        self._jitter_rng = self.rng("timer_jitter")  # only consumed when timer_jitter > 0
         self.agents = {}  # owner -> (agent, latency_us)
         self.pos = defaultdict(int)
         self.cash = defaultdict(int)
@@ -71,14 +72,19 @@ class Engine:
         self.schedule(self.now + self.fv_dt_us, self._fv_step)
 
     # ---- agents
-    def add_agent(self, owner, agent, latency_us=500, timer_us=10_000):
+    def add_agent(self, owner, agent, latency_us=500, timer_us=10_000,
+                  timer_phase_us=0, timer_jitter=0.0):
         agent.bind(SimExchange(self, owner, latency_us))
         self.agents[owner] = (agent, latency_us)
-        self.schedule(timer_us, self._timer, owner, timer_us)
+        self.schedule(timer_us + timer_phase_us, self._timer, owner, timer_us, timer_jitter)
 
-    def _timer(self, owner, period):
+    def _timer(self, owner, period, jitter=0.0):
         self.agents[owner][0].on_timer()
-        self.schedule(self.now + period, self._timer, owner, period)
+        if jitter:
+            delay = max(1, int(period * (1 + self._jitter_rng.uniform(-jitter, jitter))))
+        else:
+            delay = period
+        self.schedule(self.now + delay, self._timer, owner, period, jitter)
 
     def _tell(self, owner, method, payload):
         ag, lat = self.agents[owner]
