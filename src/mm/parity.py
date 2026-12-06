@@ -8,9 +8,13 @@ fill log, final cash/pos per owner, and snapshot(5) every 100 ms interleaved
 in time order (order/cancel lines are hashed as they happen; snapshot, fill
 log and final state are hashed in run order around them).
 
-Usage: python -m mm.parity > tests/golden_parity.txt
+Usage: python -m mm.parity [--mode python|rust_monitor|rust_as|rust_full] > tests/golden_parity.txt
+Modes: python (golden), rust_monitor (Rust toxicity monitor), rust_as
+(+ Rust A-S math), rust_full (+ Rust order book). All modes must hash
+identically to the Python golden file.
 """
 
+import argparse
 import hashlib
 from dataclasses import astuple
 
@@ -26,15 +30,38 @@ AGENTS = {
 }
 SCENARIOS = ("benign", "informed", "adversarial")
 SNAPSHOT_EVERY_US = 100_000
+MODES = ("python", "rust_monitor", "rust_as", "rust_full")
+_TUNED_NAME = "A-S tuned"
+_OURS_NAME = "A-S tuned + toxicity (ours)"
 
 
-def run_one(scenario, agent_name, seed, secs=60):
+def _make_agent(agent_name, mode):
+    if mode == "python":
+        return AGENTS[agent_name]()
+    from .rust_adapters import RustToxicityMonitor, make_rust_as_agent, make_rust_toxic_as
+
+    if agent_name == _OURS_NAME:
+        if mode == "rust_monitor":
+            return ToxicAS(mon=RustToxicityMonitor(), size=2, **TUNED)
+        return make_rust_toxic_as(size=2, **TUNED)
+    if agent_name == _TUNED_NAME and mode in ("rust_as", "rust_full"):
+        return make_rust_as_agent(size=2, **TUNED)
+    return AGENTS[agent_name]()
+
+
+def run_one(scenario, agent_name, seed, secs=60, mode="python"):
+    if mode not in MODES:
+        raise ValueError(f"unknown parity mode {mode!r}")
     h = hashlib.sha256()
 
     def put(line):
         h.update(line.encode())
 
-    e = build_scenario(seed, AGENTS[agent_name](), scenario)
+    e = build_scenario(seed, _make_agent(agent_name, mode), scenario)
+    if mode == "rust_full":
+        from .rust_adapters import RustOrderBook
+
+        e.book = RustOrderBook()
     orig_submit, orig_cancel = e.submit, e.cancel
 
     def submit_rec(o):
@@ -68,24 +95,27 @@ def run_one(scenario, agent_name, seed, secs=60):
     return h.hexdigest()
 
 
-def compute_hashes(seeds=range(5), secs=60):
+def compute_hashes(seeds=range(5), secs=60, mode="python"):
     """{(scenario, agent, seed): sha256 hex} for scenarios x agents x seeds."""
     out = {}
     for scen in SCENARIOS:
         for name in AGENTS:
             for seed in seeds:
-                out[(scen, name, seed)] = run_one(scen, name, seed, secs)
+                out[(scen, name, seed)] = run_one(scen, name, seed, secs, mode)
     return out
 
 
-def golden_lines(hashes=None):
-    hashes = hashes if hashes is not None else compute_hashes()
+def golden_lines(hashes=None, mode="python"):
+    hashes = hashes if hashes is not None else compute_hashes(mode=mode)
     return [f"{scen}\t{name}\t{seed}\t{digest}"
             for (scen, name, seed), digest in sorted(hashes.items())]
 
 
 def main():
-    for line in golden_lines():
+    p = argparse.ArgumentParser(description="Parity hashes (see module docstring)")
+    p.add_argument("--mode", default="python", choices=MODES)
+    a = p.parse_args()
+    for line in golden_lines(mode=a.mode):
         print(line)
 
 

@@ -53,6 +53,30 @@ def test_rust_orderbook_batch_matches_sequential():
     assert seq.snapshot(5) == bat.snapshot(5)
 
 
+def test_rust_book_matches_reference_100k():
+    from tests.reference_book import ReferenceBook
+
+    for seed in range(5):
+        rng = random.Random(10_000 + seed)
+        ru, ref = RustOrderBook(), ReferenceBook()
+        submitted = []
+        for i in range(1, 20_001):
+            if submitted and rng.random() < 0.35:
+                oid = rng.randint(1, i + 1000) if rng.random() < 0.3 else rng.choice(submitted)
+                assert ru.cancel(oid) == ref.cancel(oid), f"seed {seed} op {i} cancel({oid})"
+            else:
+                fields = (i, rng.choice(OWNERS), rng.choice((B, S)), rng.randint(98, 102),
+                          rng.randint(1, 6), "IOC" if rng.random() < 0.3 else "GTC")
+                submitted.append(i)
+                fr, sr = ru.submit(Order(*fields), i)
+                fread, sread = ref.submit(Order(*fields), i)
+                assert fr == fread, f"seed {seed} op {i} fills"
+                assert sr == sread, f"seed {seed} op {i} stp"
+            assert ru.snapshot(5) == ref.snapshot(5), f"seed {seed} op {i} snapshot"
+            if i % 100 == 0:
+                ru.check_invariants()
+
+
 def test_rust_orderbook_inside_engine():
     e = build_scenario(0, ToxicAS(size=2, **TUNED), "adversarial")
     e.book = RustOrderBook()

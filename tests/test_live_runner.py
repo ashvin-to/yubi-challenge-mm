@@ -1,5 +1,6 @@
 import asyncio
 
+from mm.agents.base import Agent
 from mm.agents.toxic_as import TUNED, ToxicAS
 from mm.exchange.live import LiveExchange
 from mm.exchange.transport import LoopbackTransport
@@ -82,5 +83,23 @@ def test_graceful_stop_cancels_open_orders():
         # one resting quote gets hit after the fact is unnecessary: position
         # stayed consistent, and cancels reached the mock before exit.
         assert g.pos == mock.position
+
+    asyncio.run(scenario())
+
+
+class ExplodingAgent(Agent):
+    def on_timer(self):
+        raise RuntimeError("forced panic (simulated Rust panic in callback)")
+
+
+def test_callback_crash_triggers_kill_and_nonzero_exit():
+    async def scenario():
+        client, _server_t = LoopbackTransport.pair()
+        ex = LiveExchange(client)
+        g = RiskGuard(ExplodingAgent(), Limits())
+        g.bind(ex)
+        result = await asyncio.wait_for(run(g, ex, timer_us=1000), timeout=5)
+        assert result == 1
+        assert g.killed
 
     asyncio.run(scenario())

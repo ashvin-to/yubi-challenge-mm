@@ -42,6 +42,66 @@ def test_rust_toxicity_matches_python_on_random_stream():
         assert ru.score() == py.score()
 
 
+def test_rust_monitor_matches_python_100k_ops():
+    import struct
+
+    def bits(x):
+        return struct.pack("d", x)
+
+    for stream_seed in range(5):
+        rng = random.Random(5000 + stream_seed)
+        ops, now = [], 0
+        for i in range(20_000):
+            r = rng.random()
+            if i == 10_000:
+                now += 10**12  # huge dt: everything expires/decays
+            elif r < 0.02:
+                now += rng.choice([300_000, 500_000, 600_000])
+            else:
+                now += rng.randint(0, 20_000)
+            u = rng.random()
+            if u < 0.6:  # sizes hit bucket boundaries (bucket_vol=20)
+                ops.append(("trade", Trade(now, 10_000, rng.choice((1, 2, 5, 19, 20, 21, 39, 40, 100)),
+                                           rng.choice((B, S)))))
+            elif u < 0.8:
+                ops.append(("fill", AgentFill(now, 1, rng.choice((B, S)),
+                                              10_000 + rng.randint(-3, 3), rng.randint(1, 3))))
+            else:
+                ops.append(("update", now, 10_000 + rng.uniform(-2, 2)))
+        py, ru = ToxicityMonitor(), RustToxicityMonitor()
+        for op in ops:
+            if op[0] == "trade":
+                py.on_trade(op[1]); ru.on_trade(op[1])
+            elif op[0] == "fill":
+                py.on_fill(op[1]); ru.on_fill(op[1])
+            else:
+                py.update(op[1], op[2]); ru.update(op[1], op[2])
+            assert ru.flow_sign() == py.flow_sign()
+            assert ru.signed_vol == py._signed_vol
+            assert bits(ru.markout) == bits(py.markout)
+            assert bits(ru.vpin()) == bits(py.vpin())
+            assert bits(ru.score()) == bits(py.score())
+
+
+def test_rust_as_rh_bitwise_grid():
+    import struct
+
+    import mm_rustext
+    from mm.agents.avellaneda_stoikov import ASAgent
+
+    py = ASAgent(size=2, gamma=1.0, k=1.5, tau_s=1.0, min_half=5.0, max_skew=2.0)
+    for var in (0.0, 1e-9, 0.01, 1e6):
+        for q in (-10**9, -10, -1, 0, 1, 10, 10**9):
+            for gamma in (0.001, 0.1, 1.0, 10.0, 1000.0):
+                for k in (0.001, 1.5, 1e6):
+                    for ms in (None, 2.0):
+                        py.q, py.var, py.gamma, py.k, py.tau, py.max_skew = q, var, gamma, k, 1.0, ms
+                        want = py._rh(10000.0)
+                        got = mm_rustext.as_rh(10000.0, q, var, gamma, k, 1.0, 5.0, ms)
+                        assert struct.pack("d", got[0]) == struct.pack("d", want[0])
+                        assert struct.pack("d", got[1]) == struct.pack("d", want[1])
+
+
 def test_rust_as_rh_matches_python():
     py = ToxicAS(size=2, **TUNED)
     ru = make_rust_toxic_as(size=2, **TUNED)

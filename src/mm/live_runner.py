@@ -118,8 +118,23 @@ async def run(agent, exchange, timer_us=10_000, stop_event=None) -> int:
     await _flush_quiet(exchange)
     recv_task = asyncio.create_task(_recv_loop(agent, exchange, stop, state))
     timer_task = asyncio.create_task(_timer_loop(agent, timer_us, stop))
+    stop_task = asyncio.create_task(stop.wait())
+    crash = None
     try:
-        await stop.wait()
+        done, _pending = await asyncio.wait(
+            {recv_task, timer_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        # A crash in either loop (e.g. a Rust panic surfacing as a Python
+        # exception from a callback) must hit the kill path, not die silently
+        # in a task while the other loop hangs.
+        for t in (recv_task, timer_task):
+            if t in done and not t.cancelled():
+                exc = t.exception()
+                if exc is not None and crash is None:
+                    crash = exc
+        if crash is not None:
+            log.error("live loop crashed (%r); triggering kill path", crash,
+                      exc_info=(type(crash), crash, crash.__traceback__))
+            state["exit_code"] = 1
     except asyncio.CancelledError:
         _trigger_kill(agent, exchange, "runner cancelled")
         try:
@@ -128,10 +143,14 @@ async def run(agent, exchange, timer_us=10_000, stop_event=None) -> int:
             pass
         raise
     finally:
-        for t in (recv_task, timer_task):
+        for t in (recv_task, timer_task, stop_task):
             if not t.done():
                 t.cancel()
-        await asyncio.gather(recv_task, timer_task, return_exceptions=True)
+        await asyncio.gather(recv_task, timer_task, stop_task, return_exceptions=True)
+    if crash is not None:
+        _trigger_kill(agent, exchange, f"callback crash: {crash!r}")
+        await _flush_quiet(exchange)
+        return 1
     if state["exit_code"] == 0:
         if hasattr(agent, "killed"):
             agent.killed = True

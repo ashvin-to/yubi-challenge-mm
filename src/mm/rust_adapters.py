@@ -40,6 +40,9 @@ class RustToxicityMonitor:
     def score(self):
         return self._m.score()
 
+    def vpin(self):
+        return self._m.vpin()
+
     def flow_sign(self):
         return self._m.flow_sign()
 
@@ -189,6 +192,16 @@ class RustASAgentMixin:
     def _rh(self, m):
         return _rust().as_rh(float(m), int(self.q), float(self.var), self.gamma, self.k,
                              self.tau, self.min_half, self.max_skew)
+
+
+def make_rust_as_agent(size=2, **kw):
+    """ASAgent with Rust _rh math (opt-in only)."""
+    from .agents.avellaneda_stoikov import ASAgent
+
+    class _RustAS(RustASAgentMixin, ASAgent):
+        pass
+
+    return _RustAS(size=size, **kw)
 
 
 def make_rust_toxic_as(size=2, **kw):

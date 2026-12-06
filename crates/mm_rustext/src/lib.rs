@@ -37,6 +37,14 @@ fn clip(x: f64, lo: f64, hi: f64) -> f64 {
     x.max(lo).min(hi)
 }
 
+fn overflow_err() -> PyErr {
+    pyo3::exceptions::PyOverflowError::new_err("integer overflow")
+}
+
+fn invalid_err(msg: &str) -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(msg.to_string())
+}
+
 #[pymethods]
 impl ToxicityMonitor {
     #[new]
@@ -54,8 +62,16 @@ impl ToxicityMonitor {
         mo_scale: f64,
         mo_decay_s: f64,
         flow_window_us: i64,
-    ) -> Self {
-        ToxicityMonitor {
+    ) -> PyResult<Self> {
+        if bucket_vol <= 0 || n_buckets == 0 || horizon_us < 0 || flow_window_us < 0
+            || !v0.is_finite() || !v1.is_finite() || !mo_alpha.is_finite()
+            || !mo_scale.is_finite() || mo_scale == 0.0
+            || !mo_decay_s.is_finite() || mo_decay_s <= 0.0
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "invalid ToxicityMonitor parameters"));
+        }
+        Ok(ToxicityMonitor {
             bucket_vol,
             n_buckets,
             v0,
@@ -74,19 +90,22 @@ impl ToxicityMonitor {
             trades: VecDeque::new(),
             signed_vol: 0,
             last_t: None,
-        }
+        })
     }
 
-    fn on_trade(&mut self, ts: i64, size: i64, taker_side: i64) {
+    fn on_trade(&mut self, ts: i64, size: i64, taker_side: i64) -> PyResult<()> {
+        if size < 0 || (taker_side != 1 && taker_side != -1) {
+            return Err(pyo3::exceptions::PyValueError::new_err("invalid trade size/side"));
+        }
         let mut rem = size;
         while rem > 0 {
             let take = rem.min(self.bucket_vol - self.bv);
             if taker_side == 1 {
-                self.bb += take;
+                self.bb = self.bb.checked_add(take).ok_or_else(overflow_err)?;
             } else {
-                self.bs += take;
+                self.bs = self.bs.checked_add(take).ok_or_else(overflow_err)?;
             }
-            self.bv += take;
+            self.bv = self.bv.checked_add(take).ok_or_else(overflow_err)?;
             rem -= take;
             if self.bv >= self.bucket_vol {
                 self.buckets.push_back((self.bb - self.bs).abs() as f64 / self.bucket_vol as f64);
@@ -98,18 +117,25 @@ impl ToxicityMonitor {
                 self.bs = 0;
             }
         }
-        let signed = size * taker_side;
+        let signed = size.checked_mul(taker_side).ok_or_else(overflow_err)?;
         self.trades.push_back((ts, signed));
-        self.signed_vol += signed;
+        self.signed_vol = self.signed_vol.checked_add(signed).ok_or_else(overflow_err)?;
+        Ok(())
     }
 
-    fn on_fill(&mut self, ts: i64, side: i64, price: i64) {
-        self.pending.push_back((ts + self.horizon_us, side, price));
+    fn on_fill(&mut self, ts: i64, side: i64, price: i64) -> PyResult<()> {
+        let due = ts.checked_add(self.horizon_us).ok_or_else(overflow_err)?;
+        self.pending.push_back((due, side, price));
+        Ok(())
     }
 
-    fn update(&mut self, now: i64, mid: f64) {
+    fn update(&mut self, now: i64, mid: f64) -> PyResult<()> {
+        if !mid.is_finite() {
+            return Err(pyo3::exceptions::PyValueError::new_err("mid must be finite"));
+        }
         if let Some(last) = self.last_t {
-            self.markout *= (-((now - last) as f64) * 1e-6 / self.mo_decay_s).exp();
+            let dt = now.checked_sub(last).ok_or_else(overflow_err)?;
+            self.markout *= (-(dt as f64) * 1e-6 / self.mo_decay_s).exp();
         }
         self.last_t = Some(now);
         while let Some(&(due, side, px)) = self.pending.front() {
@@ -125,8 +151,9 @@ impl ToxicityMonitor {
                 break;
             }
             self.trades.pop_front();
-            self.signed_vol -= signed;
+            self.signed_vol = self.signed_vol.checked_sub(signed).ok_or_else(overflow_err)?;
         }
+        Ok(())
     }
 
     fn vpin(&self) -> f64 {
@@ -185,7 +212,14 @@ fn as_rh(
     tau: f64,
     min_half: f64,
     max_skew: Option<f64>,
-) -> (f64, f64) {
+) -> PyResult<(f64, f64)> {
+    if !mid.is_finite() || !var.is_finite() || !gamma.is_finite() || !k.is_finite()
+        || !tau.is_finite() || !min_half.is_finite()
+        || max_skew.map_or(false, |ms| !ms.is_finite())
+        || gamma <= 0.0 || k <= 0.0
+    {
+        return Err(invalid_err("as_rh requires finite inputs, gamma > 0, k > 0"));
+    }
     let v = var.max(0.01);
     let mut skew = q as f64 * gamma * v * tau;
     if let Some(ms) = max_skew {
@@ -193,7 +227,7 @@ fn as_rh(
     }
     let r = mid - skew;
     let delta = gamma * v * tau + (2.0 / gamma) * (1.0 + gamma / k).ln();
-    (r, (delta / 2.0).max(min_half))
+    Ok((r, (delta / 2.0).max(min_half)))
 }
 
 // ---------------------------------------------------------------- order book
@@ -260,7 +294,7 @@ impl OrderBook {
         size_in: i64,
         tif_gtc: bool,
         ts: i64,
-    ) -> (Vec<FillIds>, Vec<i64>) {
+    ) -> Result<(Vec<FillIds>, Vec<i64>), &'static str> {
         let mut size = size_in;
         let mut fills = Vec::new();
         let mut stp = Vec::new();
@@ -282,13 +316,16 @@ impl OrderBook {
             };
             let (maker_id, maker_owner, maker_size) = {
                 let levels = self.levels(opp);
-                let q = levels.get_mut(&bp).expect("best level exists");
-                let m = q.front().expect("level non-empty");
+                let q = levels.get_mut(&bp).ok_or("internal: missing best level")?;
+                let m = q.front().ok_or("internal: empty best level")?;
                 (m.id, m.owner_id, m.size)
             };
             if maker_owner == owner_id {
-                *self.totals(opp).get_mut(&bp).unwrap() -= maker_size;
-                self.levels(opp).get_mut(&bp).unwrap().pop_front();
+                let tot = self.totals(opp).get_mut(&bp).ok_or("internal: missing level total")?;
+                *tot = tot.checked_sub(maker_size).ok_or("level total underflow")?;
+                if let Some(q) = self.levels(opp).get_mut(&bp) {
+                    q.pop_front();
+                }
                 self.index.remove(&maker_id);
                 if opp == 1 {
                     Self::trim_side(&mut self.buy_levels, &mut self.buy_totals, bp);
@@ -301,13 +338,19 @@ impl OrderBook {
             let n = size.min(maker_size);
             fills.push((ts, bp, n, side, owner_id, maker_owner, order_id, maker_id));
             size -= n;
-            *self.totals(opp).get_mut(&bp).unwrap() -= n;
+            {
+                let tot = self.totals(opp).get_mut(&bp).ok_or("internal: missing level total")?;
+                *tot = tot.checked_sub(n).ok_or("level total underflow")?;
+            }
             {
                 let levels = self.levels(opp);
-                let q = levels.get_mut(&bp).unwrap();
-                q.front_mut().unwrap().size -= n;
-                if q.front().unwrap().size == 0 {
-                    q.pop_front();
+                if let Some(q) = levels.get_mut(&bp) {
+                    if let Some(m) = q.front_mut() {
+                        m.size -= n;
+                    }
+                    if q.front().map(|m| m.size) == Some(0) {
+                        q.pop_front();
+                    }
                 }
             }
             if maker_size - n == 0 {
@@ -320,15 +363,18 @@ impl OrderBook {
             }
         }
         if size > 0 && tif_gtc {
+            {
+                let tot = self.totals(side).entry(price).or_insert(0);
+                *tot = tot.checked_add(size).ok_or("level total overflow")?;
+            }
             self.levels(side).entry(price).or_default().push_back(OrderRec {
                 id: order_id,
                 owner_id,
                 size,
             });
-            *self.totals(side).entry(price).or_insert(0) += size;
             self.index.insert(order_id, (side, price));
         }
-        (fills, stp)
+        Ok((fills, stp))
     }
 }
 
@@ -358,27 +404,25 @@ impl OrderBook {
         tif_gtc: bool,
         ts: i64,
     ) -> PyResult<(Vec<(i64, i64, i64, i64, String, String, i64, i64)>, Vec<i64>)> {
-        if size <= 0 || price <= 0 {
+        if size <= 0 || price <= 0 || (side != 1 && side != -1) {
             return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
         }
         let owner_id = self.intern(owner);
-        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
-        let fills = fills
-            .into_iter()
-            .map(|(t, p, s, tside, towner, mowner, toid, moid)| {
-                (
-                    t,
-                    p,
-                    s,
-                    tside,
-                    self.owner_ids[towner as usize].clone(),
-                    self.owner_ids[mowner as usize].clone(),
-                    toid,
-                    moid,
-                )
-            })
-            .collect();
-        Ok((fills, stp))
+        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts)
+            .map_err(|e| invalid_err(e))?;
+        let mut fills_out = Vec::with_capacity(fills.len());
+        for (t, p, s, tside, towner, mowner, toid, moid) in fills {
+            let towner_s = match usize::try_from(towner).ok().and_then(|i| self.owner_ids.get(i)) {
+                Some(v) => v.clone(),
+                None => return Err(invalid_err("internal: unknown taker owner id")),
+            };
+            let mowner_s = match usize::try_from(mowner).ok().and_then(|i| self.owner_ids.get(i)) {
+                Some(v) => v.clone(),
+                None => return Err(invalid_err("internal: unknown maker owner id")),
+            };
+            fills_out.push((t, p, s, tside, towner_s, mowner_s, toid, moid));
+        }
+        Ok((fills_out, stp))
     }
 
     /// Owner-id API: fills as one flat Vec<i64> (8 per fill), no string copies.
@@ -392,11 +436,12 @@ impl OrderBook {
         tif_gtc: bool,
         ts: i64,
     ) -> PyResult<(Vec<i64>, Vec<i64>)> {
-        if size <= 0 || price <= 0 {
+        if size <= 0 || price <= 0 || (side != 1 && side != -1) || !(0..=1_000_000).contains(&owner_id) {
             return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
         }
         self.note_owner_id(owner_id);
-        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
+        let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts)
+            .map_err(|e| invalid_err(e))?;
         let mut flat = Vec::with_capacity(fills.len() * 8);
         for f in fills {
             flat.extend_from_slice(&[f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7]);
@@ -414,12 +459,16 @@ impl OrderBook {
         let mut fill_counts = Vec::with_capacity(ops.len());
         let mut flat_stp = Vec::new();
         let mut stp_counts = Vec::with_capacity(ops.len());
-        for (order_id, owner_id, side, price, size, tif_gtc, ts) in ops {
-            if size <= 0 || price <= 0 {
+        // validate everything before applying anything (no partial batch on bad input)
+        for (_oid, owner_id, side, price, size, _tif, _ts) in &ops {
+            if *size <= 0 || *price <= 0 || (*side != 1 && *side != -1) || !(0..=1_000_000).contains(owner_id) {
                 return Err(pyo3::exceptions::PyValueError::new_err("bad order"));
             }
+        }
+        for (order_id, owner_id, side, price, size, tif_gtc, ts) in ops {
             self.note_owner_id(owner_id);
-            let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts);
+            let (fills, stp) = self.submit_core(order_id, owner_id, side, price, size, tif_gtc, ts)
+                .map_err(|e| invalid_err(e))?;
             fill_counts.push(fills.len() as i64);
             for f in fills {
                 flat_fills.extend_from_slice(&[f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7]);
@@ -430,29 +479,36 @@ impl OrderBook {
         Ok((flat_fills, fill_counts, flat_stp, stp_counts))
     }
 
-    fn cancel(&mut self, oid: i64) -> bool {
-        let (side, price) = match self.index.remove(&oid) {
+    fn cancel(&mut self, oid: i64) -> PyResult<bool> {
+        let (side, price) = match self.index.get(&oid).copied() {
             Some(v) => v,
-            None => return false,
+            None => return Ok(false),
         };
-        let mut removed_size = 0;
+        let mut removed = None;
         {
             let levels = self.levels(side);
             if let Some(q) = levels.get_mut(&price) {
                 if let Some(pos) = q.iter().position(|o| o.id == oid) {
-                    removed_size = q.remove(pos).unwrap().size;
+                    removed = q.remove(pos);
                 }
             }
         }
-        if removed_size > 0 {
-            *self.totals(side).get_mut(&price).unwrap() -= removed_size;
+        let rec = match removed {
+            Some(r) => r,
+            None => return Err(invalid_err("internal: index/queue mismatch on cancel")),
+        };
+        self.index.remove(&oid);
+        {
+            let tot = self.totals(side).get_mut(&price)
+                .ok_or_else(|| invalid_err("internal: missing level total on cancel"))?;
+            *tot = tot.checked_sub(rec.size).ok_or_else(overflow_err)?;
         }
         if side == 1 {
             Self::trim_side(&mut self.buy_levels, &mut self.buy_totals, price);
         } else {
             Self::trim_side(&mut self.sell_levels, &mut self.sell_totals, price);
         }
-        true
+        Ok(true)
     }
 
     #[pyo3(signature = (depth=5))]
