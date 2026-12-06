@@ -2,8 +2,9 @@
 
 ## Run
     make run     # docker build + quick benchmark (~30 s): 6 agents x 3 scenarios x 8 seeds
-    make test    # 42+ tests: matching, invariants, determinism, adversaries, edge cases
+    make test    # 80 tests locally with the Rust extension built (62 passed + 4 files skipped in the default Docker image)
     make bench   # full held-out benchmark -> BENCH.md (~90 s)
+    make run-rust  # optional: Docker image with the Rust extension (see below)
 
 Base image and `requirements.lock` are pinned.
 
@@ -70,3 +71,21 @@ high-volume window; the adaptive variant never beat ours on these windows —
 consistent with its fresh-seed reversal in `ADAPTIVE.md`. True live
 performance requires paper trading against a real book stream plus an
 exchange sandbox; neither is wired up yet.
+
+## Optional Rust extension
+
+Bit-identical Rust cores (toxicity monitor, A-S math, order book) live in
+`crates/mm_rustext` with Python adapters in `src/mm/rust_adapters.py`; all
+45 parity hashes match Python exactly in every mode (see `RUST_EVIDENCE.md`).
+They are **not in the default image**: the Docker gate failed on cold-build
+time reliability, so the default `Dockerfile` is pure Python and the Rust
+build is opt-in via `make run-rust` (`Dockerfile.rust`, banner `engine: rust`)
+or `python -m mm.live_runner --url ... --rust`. Local build:
+`cd crates/mm_rustext && maturin develop --release` (in an active venv).
+
+## Branches
+
+- `main` — submission tip (the `submission` integration branch fast-forwarded here).
+- `submission` — integration of `rust-extension` + `arena-defense` for the final freeze.
+- `rust-extension` — Rust hot-path development (merged via `submission`).
+- `arena-defense` — arena fairness audit / pre-registered candidates evidence (merged via `submission`; see `ARENA.md`).

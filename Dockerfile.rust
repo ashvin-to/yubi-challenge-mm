@@ -1,0 +1,28 @@
+# Multi-stage: Rust extension builder (soft-fail) -> pure-Python final image.
+# If the Rust build fails for any reason, /wheel is left empty and the final
+# image is exactly the pure-Python image (banner prints "engine: python").
+FROM rust:1.96-slim@sha256:31ee7fc65186be7e0e0ccb3f2ca305f14e4739e7642a1ae65753aa5d7b874523 AS rust-builder
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-dev python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --break-system-packages --no-cache-dir maturin==1.16.0
+WORKDIR /build
+COPY crates/mm_rustext/Cargo.toml crates/mm_rustext/Cargo.lock crates/mm_rustext/pyproject.toml ./
+COPY crates/mm_rustext/src ./src
+RUN set +e; \
+    mkdir -p /wheel; \
+    maturin build --release --locked --out /wheel; \
+    status=$?; \
+    if [ $status -ne 0 ]; then echo "RUST BUILD FAILED (soft-fail -> pure python)"; rm -rf /wheel/*; fi; \
+    exit 0
+
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+WORKDIR /app
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock
+COPY --from=rust-builder /wheel /wheel
+RUN if ls /wheel/*.whl >/dev/null 2>&1; then pip install --no-cache-dir /wheel/*.whl; fi
+COPY pyproject.toml ./
+COPY src ./src
+COPY tests ./tests
+ENV PYTHONPATH=/app/src
+CMD ["sh", "-c", "python3 -c 'import mm_rustext; print(\"engine: rust\")' 2>/dev/null || echo 'engine: python'; exec python -m mm.demo"]
