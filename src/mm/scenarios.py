@@ -17,7 +17,8 @@ _ADV = {"sniper": QuoteSniper, "ignitor": MomentumIgnitor, "spoofer": Spoofer}
 
 def build_scenario(seed, agent, scenario="adversarial", limits=None, owner="mm",
                    noise_rate_scale=1.0, informed_rate_scale=1.0,
-                   latency_us=500, timer_us=10_000, jump_sd=None, sniper_size_scale=1.0):
+                   latency_us=500, timer_us=10_000, jump_sd=None, sniper_size_scale=1.0,
+                   timer_jitter=0.0):
     if noise_rate_scale <= 0 or informed_rate_scale <= 0 or sniper_size_scale <= 0:
         raise ValueError("rate/size scales must be positive")
     sc = SCENARIOS[scenario]
@@ -33,5 +34,5 @@ def build_scenario(seed, agent, scenario="adversarial", limits=None, owner="mm",
         else:
             _ADV[name](e).start()
     e.add_agent(owner, RiskGuard(agent, limits or Limits()),
-                latency_us=latency_us, timer_us=timer_us)
+                latency_us=latency_us, timer_us=timer_us, timer_jitter=timer_jitter)
     return e

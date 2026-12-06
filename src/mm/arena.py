@@ -4,6 +4,7 @@ Usage: python -m mm.arena [--secs 120] [--seeds 5] [--seed-start 0] [--penny | -
 """
 
 import argparse
+import random
 import statistics as st
 
 from .bench import AGENTS
@@ -16,10 +17,31 @@ DEFAULT_SPECS = ("fixed(k=6, best tuned)", "A-S tuned", "A-S tuned + toxicity (o
 
 
 def build_arena(seed, specs=None, penny=True, penny_rate_hz=50, penny_size=1,
-                latency_us=500, timer_us=10_000, jump_rate=0.2, informed=True):
-    """One Engine, one book, every agent behind its own RiskGuard/SimExchange."""
+                latency_us=500, timer_us=10_000, jump_rate=0.2, informed=True,
+                shuffle_registration=True, timer_phase_span_us=None, agent_jitter=None):
+    """One Engine, one book, every agent behind its own RiskGuard/SimExchange.
+
+    Fairness (Step-1 audit): registration order is shuffled per seed and each
+    agent gets a seeded timer phase, both deterministic from `seed`, so no
+    slot systematically quotes first. `agent_jitter` maps owner -> timer_jitter.
+    """
     if specs is None:
         specs = [(name, AGENTS[name]) for name in DEFAULT_SPECS]
+    specs = list(specs)
+    rng = random.Random(seed * 1_000_003 + 17)
+    if shuffle_registration:
+        rng.shuffle(specs)
+    span = timer_us if timer_phase_span_us is None else timer_phase_span_us
+    # stratified phases: evenly spaced offsets shuffled per seed (independent stream),
+    # plus per-agent latency jitter +-20% around latency_us, also per seed.
+    rng_phase = random.Random(seed * 999_983 + 101)
+    n = len(specs)
+    base_phases = [int(span * i / n) for i in range(n)] if span > 0 else [0] * n
+    rng_phase.shuffle(base_phases)
+    phases = {name: base_phases[i] for i, (name, _mk) in enumerate(specs)}
+    latencies = {name: max(1, int(latency_us * rng_phase.uniform(0.8, 1.2)))
+                 for name, _mk in specs}
+    jitter = agent_jitter or {}
     e = Engine(seed, jump_rate=jump_rate)
     NoiseTrader(e, **NOISE).start()
     if informed:
@@ -28,7 +50,8 @@ def build_arena(seed, specs=None, penny=True, penny_rate_hz=50, penny_size=1,
         PennyJumper(e, owners=[name for name, _ in specs],
                     rate_hz=penny_rate_hz, size=penny_size).start()
     for name, mk in specs:
-        e.add_agent(name, RiskGuard(mk(), Limits()), latency_us=latency_us, timer_us=timer_us)
+        e.add_agent(name, RiskGuard(mk(), Limits()), latency_us=latencies[name], timer_us=timer_us,
+                    timer_phase_us=phases[name], timer_jitter=jitter.get(name, 0.0))
     return e
 
 
@@ -39,11 +62,13 @@ def episode(seed, specs=None, secs=120, **kw):
     names = [name for name, _ in specs]
     e = build_arena(seed, specs, **kw)
     eq = {n: [0.0] for n in names}
+    inv = {n: [] for n in names}
     for t in range(1, secs + 1):
         e.run(t * 10**6)
         ref = e.reference()
         for n in names:
             eq[n].append(e.cash[n] + e.pos[n] * ref)
+            inv[n].append(abs(e.pos[n]))
     out = {}
     for n in names:
         peak = mdd = 0.0
@@ -53,6 +78,7 @@ def episode(seed, specs=None, secs=120, **kw):
         out[n] = {
             "pnl": eq[n][-1],
             "mdd": mdd,
+            "inv": st.mean(inv[n]) if inv[n] else 0.0,
             "fills": sum(1 for f in e.fills if n in (f.taker_owner, f.maker_owner)),
         }
     return out, e
